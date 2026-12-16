@@ -181,8 +181,9 @@ def _build_multiscale_sketches(
       - DNA: centered 3-mer (64-dim) composition vector.
       - Protein: global + 2-half AA composition (60) + global 3Di mean (20) + mean-pooled leading 32 pLM channels (32).
     """
-    A_dim = 4 if alphabet == "dna" else 20
-    if alphabet == "dna":
+    is_nuc = alphabet in ("dna", "rna")
+    A_dim = 4 if is_nuc else 20
+    if is_nuc:
         dim = 64
         sk = np.zeros((N, dim), dtype=np.float32)
         for u in range(N):
@@ -562,15 +563,21 @@ class Cladon:
             records = parse_fasta(records)
         if alphabet == "codon":
             prot_recs, codon_lists, tails = [], [], []
+            n_u = sum(sq.upper().count("U") for _, sq in records)
+            n_t = sum(sq.upper().count("T") for _, sq in records)
+            out_alpha = "rna" if n_u > n_t else "dna"
             for nm, sq in records:
-                clean = sq.replace("-", "").replace(".", "").upper().replace("U", "T")
-                prot, codons = _translate_codon_seq(clean)
+                raw_clean = sq.replace("-", "").replace(".", "").upper()
+                raw_clean = raw_clean.replace("T", "U") if out_alpha == "rna" else raw_clean.replace("U", "T")
+                prot, _ = _translate_codon_seq(raw_clean)
+                n_cod = len(raw_clean) // 3
+                codons = [raw_clean[3*i:3*i+3] for i in range(n_cod)]
                 prot_recs.append((nm, prot))
                 codon_lists.append(codons)
-                tails.append(clean[3 * len(codons):])
+                tails.append(raw_clean[3 * n_cod:])
             p_res = self.align(prot_recs, alphabet="protein", run_null_calibration=run_null_calibration)
             max_tail = max((len(t) for t in tails), default=0)
-            dna_aligned = []
+            nuc_aligned = []
             for aln_p, codons, tail in zip(p_res.aligned_seqs, codon_lists, tails):
                 out_c = []
                 ci = 0
@@ -582,12 +589,12 @@ class Cladon:
                         ci += 1
                 if max_tail > 0:
                     out_c.append(tail + "-" * (max_tail - len(tail)))
-                dna_aligned.append("".join(out_c))
+                nuc_aligned.append("".join(out_c))
             col_rel = np.repeat(p_res.col_reliability, 3)
             if max_tail > 0:
                 col_rel = np.concatenate([col_rel, np.zeros(max_tail, dtype=np.float32)])
             return MSAResult(
-                names=p_res.names, aligned_seqs=dna_aligned, alphabet="dna",
+                names=p_res.names, aligned_seqs=nuc_aligned, alphabet=out_alpha,
                 col_reliability=col_rel, homologous=p_res.homologous,
                 homology_z=p_res.homology_z, homology_p=p_res.homology_p,
                 stats={**p_res.stats, "mode": "codon"},
@@ -653,7 +660,10 @@ class Cladon:
         for u in range(N):
             seq_u = ds.unique_seqs[u]
             row = aln_pos[u]
-            unique_aligned.append("".join(seq_u[r] if r >= 0 else "-" for r in row))
+            aln_u = "".join(seq_u[r] if r >= 0 else "-" for r in row)
+            if ds.alphabet == "rna":
+                aln_u = aln_u.replace("T", "U")
+            unique_aligned.append(aln_u)
         orig_aligned = [unique_aligned[ds.orig_to_unique[i]] for i in range(len(ds.orig_names))]
 
         mean_gamma = float(np.mean(col_gamma)) if M > 0 else 0.0
@@ -664,41 +674,87 @@ class Cladon:
         null_mu = float("nan")
         null_sigma = float("nan")
 
-        if run_null_calibration and N >= 2 and len(eu) > 0 and int(np.sum((offsets[1:] - offsets[:-1]) > 0)) >= 2:
+        lens_arr = offsets[1:] - offsets[:-1]
+        nonempty_unique = [u for u in range(N) if int(lens_arr[u]) > 0]
+        nonempty_orig_count = sum(len(ds.unique_to_origs[u]) for u in nonempty_unique)
+
+        if run_null_calibration and nonempty_orig_count >= 2:
             em_d1 = float(stats6[0]) if stats6[0] > 0 else (0.030 if is_prot else 0.012)
             em_e1 = float(stats6[1]) if stats6[1] > 0 else (0.68 if is_prot else 0.86)
             em_d2 = float(stats6[2]) if stats6[2] > 0 else (0.006 if is_prot else 0.002)
             em_e2 = float(stats6[3]) if stats6[3] > 0 else (0.94 if is_prot else 0.96)
 
-            null_mu, null_sigma, null_df = self._dual_decoy_null_calibration(
-                ds, pi_seq, ev_seq, U_seq, Uinv_seq, pi_3di, ev_3di, U_3di, Uinv_3di,
-                em_d1, em_e1, em_d2, em_e2,
-            )
-            lens_arr = offsets[1:] - offsets[:-1]
-            valid_e = np.where((lens_arr[eu] > 0) & (lens_arr[ev] > 0))[0]
-            if len(valid_e) == 0:
-                cu = np.zeros(0, dtype=np.int32)
-                cv = np.zeros(0, dtype=np.int32)
+            if len(nonempty_unique) >= 2 and len(eu) > 0:
+                null_mu, null_sigma, null_df = self._dual_decoy_null_calibration(
+                    ds, pi_seq, ev_seq, U_seq, Uinv_seq, pi_3di, ev_3di, U_3di, Uinv_3di,
+                    em_d1, em_e1, em_d2, em_e2,
+                )
+                valid_e = np.where((lens_arr[eu] > 0) & (lens_arr[ev] > 0))[0]
+                if len(valid_e) == 0:
+                    real_mean = null_mu
+                    n_eff = 1.0
+                else:
+                    n_check = min(len(valid_e), 28)
+                    stride = max(1, len(valid_e) // n_check)
+                    sel = valid_e[::stride][:n_check]
+                    cu = np.ascontiguousarray(eu[sel], dtype=np.int32)
+                    cv = np.ascontiguousarray(ev[sel], dtype=np.int32)
+                    real_mmp = np.zeros(len(cu), dtype=np.float32)
+                    self.lib.cladon_score_decoy_pairs(
+                        len(cu), _p_i32(cu), _p_i32(cv), _p_i32(offsets), _p_u8(aa_flat),
+                        _p_f32(q3), _p_f32(zp), _p_f32(qp), A_dim,
+                        _p_f64(pi_seq), _p_f64(ev_seq), _p_f64(U_seq), _p_f64(Uinv_seq),
+                        _p_f64(pi_3di), _p_f64(ev_3di), _p_f64(U_3di), _p_f64(Uinv_3di),
+                        D_emb, _p_f32(UNIFORM_COIL_MULT if is_prot else None),
+                        self._RHO_3DI, self._W_SEQ, self._W_3DI if is_prot else 0.0,
+                        self._W_EMB if is_prot else 0.0, self._W_PSSM if is_prot else 0.0,
+                        em_d1, em_e1, em_d2, em_e2, _p_f32(real_mmp),
+                    )
+                    real_mean = float(np.mean(real_mmp))
+                    n_eff = max(1.0, min(float(len(nonempty_unique)) / 2.0, float(len(cu))))
             else:
-                n_check = min(len(valid_e), 28)
-                stride = max(1, len(valid_e) // n_check)
-                sel = valid_e[::stride][:n_check]
-                cu = np.ascontiguousarray(eu[sel], dtype=np.int32)
-                cv = np.ascontiguousarray(ev[sel], dtype=np.int32)
-            real_mmp = np.zeros(len(cu), dtype=np.float32)
-            self.lib.cladon_score_decoy_pairs(
-                len(cu), _p_i32(cu), _p_i32(cv), _p_i32(offsets), _p_u8(aa_flat),
-                _p_f32(q3), _p_f32(zp), _p_f32(qp), A_dim,
-                _p_f64(pi_seq), _p_f64(ev_seq), _p_f64(U_seq), _p_f64(Uinv_seq),
-                _p_f64(pi_3di), _p_f64(ev_3di), _p_f64(U_3di), _p_f64(Uinv_3di),
-                D_emb, _p_f32(UNIFORM_COIL_MULT if is_prot else None),
-                self._RHO_3DI, self._W_SEQ, self._W_3DI if is_prot else 0.0,
-                self._W_EMB if is_prot else 0.0, self._W_PSSM if is_prot else 0.0,
-                em_d1, em_e1, em_d2, em_e2, _p_f32(real_mmp),
-            )
-            real_mean = float(np.mean(real_mmp))
-            # Effective independent pair count under U-statistic correlation (N/2 for N>=4, 1 for N<=3)
-            n_eff = max(1.0, min(float(N) / 2.0, float(len(cu))))
+                # All non-empty input sequences are exact duplicates of one unique representative u0:
+                # run the exact same dual internal-decoy Student-t test comparing self-pair (u0, u0)
+                # against 12 deterministic salted di-residue Eulerian shuffles + (u0, u0[::-1])!
+                u0 = nonempty_unique[0]
+                seq0 = ds.unique_seqs[u0]
+                h0 = ds.unique_hashes[u0]
+                n_shuf = 12
+                decoy_seqs = [seq0, seq0[::-1]]
+                for s_idx in range(n_shuf):
+                    salt_a = hashlib.sha256(h0 + (2 * s_idx).to_bytes(4, "little")).digest()
+                    salt_b = hashlib.sha256(h0 + (2 * s_idx + 1).to_bytes(4, "little")).digest()
+                    decoy_seqs.append(diresidue_euler_shuffle(seq0, salt_a))
+                    decoy_seqs.append(diresidue_euler_shuffle(seq0, salt_b))
+                # Pair 0: real self-pair (0, 0); Pair 1: fwd-vs-rev (0, 1); Pairs 2..13: shuf_a vs shuf_b
+                u_list = [0, 0] + [2 + 2 * k for k in range(n_shuf)]
+                v_list = [0, 1] + [3 + 2 * k for k in range(n_shuf)]
+                u_arr = np.ascontiguousarray(u_list, dtype=np.int32)
+                v_arr = np.ascontiguousarray(v_list, dtype=np.int32)
+                d_off, d_flat = encode_flat_uint8(decoy_seqs, ds.alphabet)
+                if is_prot:
+                    dq3, dzp, dqp, _ = self._encode_proteins(d_off, d_flat)
+                else:
+                    dq3 = dzp = dqp = None
+                out_scores = np.zeros(len(u_arr), dtype=np.float32)
+                d_emb_d = int(dzp.shape[1]) if (is_prot and dzp is not None) else 0
+                self.lib.cladon_score_decoy_pairs(
+                    len(u_arr), _p_i32(u_arr), _p_i32(v_arr), _p_i32(d_off), _p_u8(d_flat),
+                    _p_f32(dq3), _p_f32(dzp), _p_f32(dqp), A_dim,
+                    _p_f64(pi_seq), _p_f64(ev_seq), _p_f64(U_seq), _p_f64(Uinv_seq),
+                    _p_f64(pi_3di), _p_f64(ev_3di), _p_f64(U_3di), _p_f64(Uinv_3di),
+                    d_emb_d, _p_f32(UNIFORM_COIL_MULT if is_prot else None),
+                    self._RHO_3DI, self._W_SEQ, self._W_3DI if is_prot else 0.0,
+                    self._W_EMB if is_prot else 0.0, self._W_PSSM if is_prot else 0.0,
+                    em_d1, em_e1, em_d2, em_e2, _p_f32(out_scores),
+                )
+                real_mean = float(out_scores[0])
+                decoy_vals = out_scores[1:]
+                null_mu = float(np.mean(decoy_vals))
+                null_sigma = max(0.015, float(np.std(decoy_vals, ddof=1)))
+                null_df = max(1, len(decoy_vals) - 1)
+                n_eff = 1.0
+
             se = max(0.010, null_sigma * math.sqrt(1.0 / n_eff + 1.0 / (null_df + 1.0)))
             hom_z = (real_mean - null_mu) / se
             hom_p = float(_student_t_sf(hom_z, float(null_df)))
@@ -782,8 +838,9 @@ class Cladon:
         items = []
         for idx, (nm, sq) in enumerate(zip(names_raw, seqs_raw)):
             ug = sq.replace("-", "").replace(".", "")
-            h = hashlib.sha256(ug.encode("ascii", errors="replace")).digest()
-            items.append((h, len(ug), ug, nm, sq))
+            ug_canon = ug.replace("U", "T") if alphabet in ("dna", "rna") else ug
+            h = hashlib.sha256(ug_canon.encode("ascii", errors="replace")).digest()
+            items.append((h, len(ug_canon), ug_canon, nm, sq))
         items.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
 
         N = len(items)

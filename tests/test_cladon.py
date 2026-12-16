@@ -181,3 +181,55 @@ def test_c20_model_with_ambiguity_letters_and_newick_special_chars():
     assert tr.stats["used_c20"] == 1
     assert "'sp 1:a(b)'" in tr.newick
     assert "'sp 2:c,d'" in tr.newick
+
+
+def test_identical_sequences_finite_homology_and_homopolymer_rejected():
+    cl = Cladon()
+    seq = "MKTLLLTLVVVTIVCLDLGYTKAEKLFQSLDNGYTVQKLAAEDVKQVLN"
+    res = cl.align([(f"dup_{i}", seq) for i in range(5)], run_null_calibration=True)
+    assert res.homologous is True
+    assert np.isfinite(res.homology_z) and res.homology_z > 3.0
+    assert np.isfinite(res.homology_p) and res.homology_p < 0.01
+    # Identical DNA & RNA duplicates also produce finite homology statistics
+    rna_seq = DNA_FAMILY[0][1].replace("T", "U")
+    res_rna = cl.align([("r1", rna_seq), ("r2", rna_seq)], run_null_calibration=True)
+    assert res_rna.alphabet == "rna"
+    assert res_rna.homologous is True
+    assert np.isfinite(res_rna.homology_z) and np.isfinite(res_rna.homology_p)
+    # Zero-complexity identical homopolymers must NOT trigger false positive homology!
+    res_poly = cl.align([("p1", "A" * 40), ("p2", "A" * 40)], alphabet="protein", run_null_calibration=True)
+    assert res_poly.homologous is False
+    assert np.isfinite(res_poly.homology_z) and np.isfinite(res_poly.homology_p)
+
+def test_rna_alphabet_preserved_without_u_to_t_mutation():
+    cl = Cladon()
+    rna_recs = [("r1", "AUGCGUAUGCUAUGCUAGCU"), ("r2", "AUGCGCAUGCUUUGCUAGCU"), ("r3", "AUGCGUAUGCUUUGCUAGCU")]
+    msa, tree = cl.align_and_tree(rna_recs, alphabet="auto")
+    assert msa.alphabet == "rna"
+    for aln_s, (_, orig_s) in zip(msa.aligned_seqs, rna_recs):
+        assert "U" in aln_s and "T" not in aln_s
+        assert aln_s.replace("-", "") == orig_s
+    assert tree.newick.endswith(";")
+    # Codon mode on RNA coding input also preserves U cleanly
+    rna_cod = cl.align([("c1", "AUGGCCCUGCUGAAGUUC"), ("c2", "AUGGCUCUGCUGAAGUUC")], alphabet="codon", run_null_calibration=False)
+    assert rna_cod.alphabet == "rna"
+    assert "U" in rna_cod.aligned_seqs[0] and "T" not in rna_cod.aligned_seqs[0]
+
+
+def test_rna_and_dna_exact_equivalence_with_u_preserved():
+    cl = Cladon()
+    dna_recs = list(DNA_FAMILY)
+    rna_recs = [(nm, sq.replace("T", "U")) for nm, sq in dna_recs]
+    m_dna, t_dna = cl.align_and_tree(dna_recs, alphabet="auto")
+    m_rna, t_rna = cl.align_and_tree(rna_recs, alphabet="auto")
+    assert m_dna.alphabet == "dna" and m_rna.alphabet == "rna"
+    assert m_rna.aligned_seqs == [s.replace("T", "U") for s in m_dna.aligned_seqs]
+    assert m_rna.homologous == m_dna.homologous
+    assert abs(m_rna.homology_z - m_dna.homology_z) < 1e-6
+    assert t_rna.newick == t_dna.newick
+    # Codon mode also exact equivalence
+    mc_dna, tc_dna = cl.align_and_tree(dna_recs, alphabet="codon")
+    mc_rna, tc_rna = cl.align_and_tree(rna_recs, alphabet="codon")
+    assert mc_dna.alphabet == "dna" and mc_rna.alphabet == "rna"
+    assert mc_rna.aligned_seqs == [s.replace("T", "U") for s in mc_dna.aligned_seqs]
+    assert tc_rna.newick == tc_dna.newick

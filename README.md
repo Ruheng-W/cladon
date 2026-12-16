@@ -4,7 +4,7 @@
 
 **Structure-aware multiple sequence alignment and maximum-likelihood phylogenetic tree inference with no dataset-specific tuning.**
 
-CLADON unifies protein, nucleotide, and codon multiple sequence alignment (MSA) with reversible continuous-time Markov chain (CTMC) maximum-likelihood phylogenetics in a single C++20/OpenMP native engine with optional CUDA acceleration. For proteins, CLADON combines amino-acid evolutionary transitions (LG) with distilled 3Di structural state posteriors, residue-level evolutionary profiles (PSSMs), and hyperspherical protein-language-model embeddings (`CladonESM35`, 33.5M parameters, zero `transformers` runtime dependency) inside a bi-affine Pair-HMM, sparse consistency diffusion, Huber-to-Welsch isotonic coordinate seriation, and tree-guided maximum-expected-accuracy (MEA) refinement.
+CLADON unifies protein, DNA, RNA (`U`-preserving), and codon multiple sequence alignment (MSA) with reversible continuous-time Markov chain (CTMC) maximum-likelihood phylogenetics in a single C++20/OpenMP native engine with optional CUDA acceleration. For proteins, CLADON combines amino-acid evolutionary transitions (LG) with distilled 3Di structural state posteriors, residue-level evolutionary profiles (PSSMs), and hyperspherical protein-language-model embeddings (`CladonESM35`, 33.5M parameters, zero `transformers` runtime dependency) inside a bi-affine Pair-HMM, sparse consistency diffusion, Huber-to-Welsch isotonic coordinate seriation, and tree-guided maximum-expected-accuracy (MEA) refinement.
 
 ---
 
@@ -75,8 +75,8 @@ All CLADON numbers below were measured with the exact default `Cladon().align()`
    - **Held-out `blind_deep_qpfam` trees:** IQ-TREE 3.1.4 achieves `0.0414` `nRF` vs CLADON's `0.0552` (paired difference `+1.4` pp, 95% CI `[+0.1, +2.7]`). In the other 8 of 9 simulated 32-taxon regimes, paired differences vs IQ-TREE 3.1.4 and FastTree 2.2.0 include zero (pooled over all 140 trees, CLADON minus IQ-TREE is `+0.2` pp, 95% CI `[-0.2, +0.6]`).
    - **End-to-end unaligned `gapped_aa` `nRF`:** `MAFFT L-INS-i + IQ-TREE 3.1.4` achieves `0.0500` `nRF` (in `77s`) vs CLADON's `0.0690` `nRF` (in `3.9s`, though CLADON achieves the highest Quartet score `0.9671`).
    - **Pure-nucleotide `BAliBASE-DNA`:** Pure nucleotide mode (`0.7578 / 0.5390`) trails MUSCLE 5.3 (`0.7838 / 0.5719`) and MAFFT (`0.7631 / 0.5581`) on coding DNA when reading frame is unused, and rejects `53/141` divergent coding-DNA families in its default homology test (while `alphabet="codon"` reaches `0.9375 / 0.8276` with `141/141` recall).
-   - **Homology test on unrelated real proteins & short peptides:** As reported above, unrelated natural protein folds trigger ~7–17.5% false positives against shuffled decoys, and very short peptides (`<25–40` aa) have reduced homology recall.
-4. **Native build requirement:** Source/pure-Python wheels compile the C++20/OpenMP library locally via `cladon build-native` (requiring `g++` or `clang++` with C++20 support).
+   - **Homology test on unrelated real proteins & short peptides:** As reported above, unrelated natural protein folds trigger ~7–17.5% false positives against shuffled decoys, and very short sequences (`<25–40` aa peptides or `<30` nt RNAs/DNAs) have reduced homology recall.
+4. **Native library:** Universal Python-ABI platform wheels (`py3-none-manylinux_2_28` x86_64/aarch64 and `py3-none-macosx_15_0` arm64/x86_64) bundle a precompiled C++20 native library (OpenMP multi-core on Linux and arm64 macOS; Intel macOS may build single-threaded if `libomp` is unavailable) so `pip install cladon` runs compiler-free; source installs compile automatically via `setup.py` (or rebuild locally with `cladon build-native`).
 
 ---
 
@@ -85,7 +85,8 @@ All CLADON numbers below were measured with the exact default `Cladon().align()`
 ```bash
 pip install "cladon[plm]"   # full CladonESM35 structural-pLM encoder (CPU or CUDA)
 # or: pip install cladon    # minimal pure-CPU install (numpy only, uses cpp_lite fallback)
-cladon build-native         # compiles native C++20/OpenMP library for this CPU
+# Optional: rebuild with -march=native for this CPU (wheels already ship a precompiled multi-core library)
+# cladon build-native
 ```
 
 ### Python API
@@ -137,7 +138,7 @@ cladon run family.fasta --aln-out aligned.fasta --tree-out tree.nwk
 | **Scoring & Calibration** | `w_seq=1.0`, `w_3di=1.0`, `w_emb=2.0`, `w_pssm=1.0`; `rho_3di=1.0`; `coil_mult=ones(20)`; EBA shift `-0.5`; Karlin-Altschul off-diag band `0.08` & bisection bracket `[0.15, 4.50]`; divergence grid `(0.55, 1.90)` protein / `(0.30, 0.90)` DNA | Multi-channel log-odds & EBA spherical cosine balance; zero-trim continuous Karlin-Altschul scaling |
 | **Bi-Affine Pair-HMM & EM** | Initial `(d1, e1, d2, e2)` = `(0.030, 0.68, 0.006, 0.94)` protein / `(0.012, 0.86, 0.002, 0.96)` DNA; regularized 2-pass EM pseudo-counts (`tot_m+200`, `d1_pr=5/1`, `d2_pr=1/0.16`, `e1` `13/20`, `e2` `18.8/20`); hard ranges `d1 in [0.002, 0.015]` DNA / `[0.002, 0.12]` protein, `e1 in [0.30, 0.88]`, `d2 in [0.0004, 0.004]` DNA / `[0.0004, 0.04]` protein, `e2 in [max(0.85, e1+0.05), 0.985]`, stay-in-match floor `0.1`; posterior prune `eta=1e-3` | Empirical-Bayes regularized bi-affine gap adaptation & sparse CSR posterior pruning |
 | **Spanner, Seriation & MEA** | Sketch weights `1.5` (3Di & leading 32 pLM dims); edge weight `0.25 + 0.75 * mean_max_p`; Huber `1.345 * MAD` (14 damped IRLS passes, `0.7` step, `eps=1e-6`), Welsch `2.9846 * MAD` (2 passes); adaptive band half-width `max(32, 2.5 * MAD * sqrt(2 log(M1+M2)))`; `160` max refinement splits; `3.0*(cos - 0.35)` unlinked profile fallback | Sparse consistency, robust isotonic coordinates, adaptive banding, and MEA profile alignment |
-| **Dual-Decoy Homology Test** | Sample up to `8` sequences, `>=12` salted Eulerian shuffle pairs, up to `28` checked real spanner edges, `n_eff = min(N/2, len(cu))`, variance floors `0.015` & `0.010`, one-sided Student-*t* `alpha = 0.01` | Calibrated against shuffled/i.i.d. decoys; documented anti-conservative offset on unrelated natural folds |
+| **Dual-Decoy Homology Test** | Sample up to `8` sequences, `>=12` salted Eulerian shuffle pairs, up to `28` checked real spanner edges, `n_eff = min(n_nonempty_unique/2, len(cu))` (and exact self-pair vs 12 salted shuffles + reversal for identical-sequence sets), variance floors `0.015` & `0.010`, one-sided Student-*t* `alpha = 0.01` | Calibrated against shuffled/i.i.d. decoys; documented anti-conservative offset on unrelated natural folds |
 | **Encoder & Phylogeny** | `CladonESM35` window `1022` aa, stride `768` aa; column weight floor `0.1`; Gamma `alpha in [0.15, 8.0]` (7 golden-section steps), indel clock `mu_indel in [0.005, 0.8]` (6 steps); SPR radius `5`; ML start-distance grid `[0.01, 4.0]`; HAC scale `c_hac in [0.05, 1.0]` (AR(1) cap `0.92`, lag cap `64`), default `min_support_collapse=0.50` | Long-sequence windowing, rate optimization, local SPR search, and Bartlett HAC branch support |
 
 ---

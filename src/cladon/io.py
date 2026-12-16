@@ -41,9 +41,11 @@ def write_fasta(path: str, records: Sequence[Tuple[str, str]], wrap: int = 80) -
                 f.write(seq + "\n")
 
 def detect_alphabet(seqs: Sequence[str]) -> str:
-    """Auto-detect 'dna' vs 'protein' strictly from ungapped sequence composition."""
+    """Auto-detect 'rna', 'dna', or 'protein' strictly from ungapped sequence composition."""
     tot = 0
     nuc = 0
+    n_u = 0
+    n_t = 0
     for s in seqs:
         for ch in s.upper():
             if ch in "-. *?":
@@ -51,13 +53,19 @@ def detect_alphabet(seqs: Sequence[str]) -> str:
             tot += 1
             if ch in "ACGTUN":
                 nuc += 1
+                if ch == "U":
+                    n_u += 1
+                elif ch == "T":
+                    n_t += 1
     if tot == 0:
         return "protein"
-    return "dna" if (nuc / tot) >= 0.90 else "protein"
+    if (nuc / tot) >= 0.90:
+        return "rna" if n_u > n_t else "dna"
+    return "protein"
 
 @dataclass
 class CanonicalDataset:
-    alphabet: str                     # 'protein' or 'dna'
+    alphabet: str                     # 'protein', 'dna', or 'rna'
     orig_names: List[str]
     orig_seqs: List[str]              # ungapped uppercase
     unique_seqs: List[str]            # canonically sorted unique ungapped sequences
@@ -71,7 +79,10 @@ def canonicalize_sequences(records: Sequence[Tuple[str, str]], alphabet: str = "
     orig_seqs = [r[1].replace("-", "").replace(".", "").upper() for r in records]
     if alphabet == "auto":
         alphabet = detect_alphabet(orig_seqs)
-    if alphabet == "dna":
+    if alphabet in ("dna", "rna"):
+        # Canonicalize internal nucleotide representation to T for hashing/sorting/decoy seeding so
+        # identical molecules written as RNA (U) vs DNA (T) produce bit-identical alignments & statistics;
+        # RNA U is restored strictly when formatting output sequences.
         orig_seqs = [s.replace("U", "T") for s in orig_seqs]
 
     # Group exact identical sequences and sort canonically by (SHA-256(seq), len(seq), seq)
@@ -109,9 +120,10 @@ def canonicalize_sequences(records: Sequence[Tuple[str, str]], alphabet: str = "
     )
 
 def encode_flat_uint8(seqs: Sequence[str], alphabet: str) -> Tuple[np.ndarray, np.ndarray]:
-    """Encode ungapped sequences into contiguous uint8 array (0..19/20 for protein, 0..3/4 for dna)."""
-    amap = DNA_TO_IDX if alphabet == "dna" else AA_TO_IDX
-    unk = 4 if alphabet == "dna" else 20
+    """Encode ungapped sequences into contiguous uint8 array (0..19/20 for protein, 0..3/4 for dna/rna)."""
+    is_nuc = alphabet in ("dna", "rna")
+    amap = DNA_TO_IDX if is_nuc else AA_TO_IDX
+    unk = 4 if is_nuc else 20
     offsets = np.zeros(len(seqs) + 1, dtype=np.int32)
     chunks = []
     for i, s in enumerate(seqs):

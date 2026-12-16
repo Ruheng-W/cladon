@@ -2,5 +2,5 @@
 from .engine import Cladon, MSAResult, PhyloResult, align, infer_tree, align_and_tree
 from .io import parse_fasta, write_fasta
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 __all__ = ["Cladon", "MSAResult", "PhyloResult", "align", "infer_tree", "align_and_tree", "parse_fasta", "write_fasta", "__version__"]
