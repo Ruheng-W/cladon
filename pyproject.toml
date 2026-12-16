@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cladon"
+version = "1.0.0"
+description = "Structure-aware multiple sequence alignment and phylogenetic tree inference with no dataset-specific tuning"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Alexander Tarashansky", email = "alec@openevidence.com" },
+]
+keywords = ["bioinformatics", "multiple-sequence-alignment", "phylogenetics", "protein-structure", "3Di"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+plm = ["torch>=2.1"]
+dev = ["pytest>=7.0", "scipy>=1.11"]
+
+[project.scripts]
+cladon = "cladon.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+cladon = ["_native/*.hpp", "_native/*.cpp", "data/*.npz", "data/*.cldn", "data/*.pt"]
