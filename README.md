@@ -2,6 +2,9 @@
 
 [![Paper PDF](https://img.shields.io/badge/Paper-PDF-b31b1b.svg)](https://github.com/openevidence/cladon/blob/main/paper/CLADON.pdf)
 
+
+https://github.com/user-attachments/assets/2bd02964-117f-47a2-b043-2f38fe0b4f7a
+
 **Structure-aware multiple sequence alignment and maximum-likelihood phylogenetic tree inference with no dataset-specific tuning.**
 
 CLADON unifies protein, DNA, RNA (`U`-preserving), and codon multiple sequence alignment (MSA) with reversible continuous-time Markov chain (CTMC) maximum-likelihood phylogenetics in a single C++20/OpenMP native engine with optional CUDA acceleration. For proteins, CLADON combines amino-acid evolutionary transitions (LG) with distilled 3Di structural state posteriors, residue-level evolutionary profiles (PSSMs), and hyperspherical protein-language-model embeddings (`CladonESM35`, 33.5M parameters, zero `transformers` runtime dependency) inside a bi-affine Pair-HMM, sparse consistency diffusion, Huber-to-Welsch isotonic coordinate seriation, and tree-guided maximum-expected-accuracy (MEA) refinement.
